@@ -1487,22 +1487,85 @@ try {
 
     // GET FACULTY CONSULTATION AVAILABILITY
     if ($action === "get-faculty-availability") {
-        $user = requireRole(["teacher"]);
-        $result = supabaseRequest(
+
+    $user = requireRole(["teacher", "student"]);
+
+    // Determine whose consultation availability to retrieve.
+    if ($user["role"] === "teacher") {
+
+        $teacherId = $user["id"];
+
+    } else {
+
+        $teacherId = $input["teacher_id"] ?? "";
+
+        if (!isValidCurriculumUUID($teacherId)) {
+            jsonResponse(
+                false,
+                "Invalid faculty ID.",
+                null,
+                400
+            );
+        }
+
+        // Retrieve the authenticated student's profile.
+        $studentResult = supabaseRequest(
             "GET",
-            "faculty_availability?select="
-            . "id,teacher_id,day_of_week,"
-            . "start_time,end_time,slot_minutes,"
-            . "created_at,updated_at"
-            . "&teacher_id=eq." . rawurlencode($user["id"])
-            . "&order=day_of_week.asc"
+            "students?select=id"
+            . "&user_id=eq." . rawurlencode($user["id"])
+            . "&limit=1"
         );
-        jsonResponse(
-            true,
-            "Consultation availability retrieved successfully.",
-            $result["data"] ?? []
+
+        $student = $studentResult["data"][0] ?? null;
+
+        if (!$student) {
+            jsonResponse(
+                false,
+                "Student profile not found.",
+                null,
+                404
+            );
+        }
+
+        // Verify that the selected professor teaches the student.
+        $enrollmentResult = supabaseRequest(
+            "GET",
+            "enrollments?select=id,classes!inner(teacher_id)"
+            . "&student_id=eq." . rawurlencode($student["id"])
+            . "&status=eq.enrolled"
+            . "&classes.teacher_id=eq." . rawurlencode($teacherId)
+            . "&classes.academic_year=eq.2026-2027"
+            . "&classes.semester=eq." . rawurlencode("1st Semester")
+            . "&limit=1"
         );
+
+        if (empty($enrollmentResult["data"])) {
+            jsonResponse(
+                false,
+                "You are not currently enrolled in a class under this faculty member.",
+                null,
+                403
+            );
+        }
     }
+
+    // Retrieve the professor's consultation availability.
+    $result = supabaseRequest(
+        "GET",
+        "faculty_availability?select="
+        . "id,teacher_id,day_of_week,"
+        . "start_time,end_time,slot_minutes,"
+        . "created_at,updated_at"
+        . "&teacher_id=eq." . rawurlencode($teacherId)
+        . "&order=day_of_week.asc"
+    );
+
+    jsonResponse(
+        true,
+        "Consultation availability retrieved successfully.",
+        $result["data"] ?? []
+    );
+}
 
     // SAVE FACULTY CONSULTATION AVAILABILITY
     if ($action === "save-faculty-availability") {  
@@ -1614,6 +1677,91 @@ try {
             $result["data"] ?? []
         );
     }
+
+    // GET USER NOTIFICATIONS
+    if ($action === "get-notifications") {
+        $user = requireRole([
+            "student",
+            "teacher",
+            "admin",
+            "super_admin"
+        ]);
+
+        $result = supabaseRequest(
+            "GET",
+            "notifications?select=id,user_id,title,message,is_read,created_at,category"
+            . "&user_id=eq." . rawurlencode($user["id"])
+            . "&order=created_at.desc"
+            . "&limit=100"
+        );
+
+        jsonResponse(
+            true,
+            "Notifications retrieved successfully.",
+            $result["data"] ?? []
+        );
+    }
+
+    // MARK ONE NOTIFICATION AS READ
+    if ($action === "mark-notification-read") {
+        $user = requireRole([
+            "student",
+            "teacher",
+            "admin",
+            "super_admin"
+        ]);
+
+        $notificationId = $input["notification_id"] ?? "";
+
+        if (!isValidCurriculumUUID($notificationId)) {
+            jsonResponse(
+                false,
+                "Invalid notification ID.",
+                null,
+                400
+            );
+        }
+
+        $result = supabaseRequest(
+            "PATCH",
+            "notifications?id=eq."
+            . rawurlencode($notificationId)
+            . "&user_id=eq."
+            . rawurlencode($user["id"]),
+            ["is_read" => true]
+        );
+
+        jsonResponse(
+            true,
+            "Notification marked as read.",
+            $result["data"] ?? []
+        );
+    }
+
+    // MARK ALL NOTIFICATIONS AS READ
+    if ($action === "mark-all-notifications-read") {
+        $user = requireRole([
+            "student",
+            "teacher",
+            "admin",
+            "super_admin"
+        ]);
+
+        $result = supabaseRequest(
+            "PATCH",
+            "notifications?user_id=eq."
+            . rawurlencode($user["id"])
+            . "&is_read=eq.false",
+            ["is_read" => true]
+        );
+
+        jsonResponse(
+            true,
+            "All notifications marked as read.",
+            $result["data"] ?? []
+        );
+    }
+
 
     // GET STUDENT CURRICULUM
     if ($action === "get-student-curriculum") {
@@ -2349,9 +2497,7 @@ try {
                 . "&enrollment_id=eq." . rawurlencode($enrollmentId)
                 . "&assessment_id=eq." . rawurlencode($assessmentId),
                 $gradeData,
-                [
-                    "Prefer: return=representation"
-                ]
+                "return=representation"
             );
             jsonResponse(
                 true,
@@ -2366,9 +2512,7 @@ try {
             "POST",
             "grades",
             $gradeData,
-            [
-                "Prefer: return=representation"
-            ]
+            "return=representation"
         );
         jsonResponse(
             true,

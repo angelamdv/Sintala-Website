@@ -1790,9 +1790,36 @@ function semesterStats(semester) {
 }
 
 function cumulativeStats() {
-  let units = 0, points = 0, earned = 0;
-  myStudentSemesters().forEach(semester => { const stats = semesterStats(semester); units += stats.units; points += stats.gpa * stats.units; earned += stats.earned; });
-  return { units, earned, gpa: units ? points / units : 0 };
+  let units = 0;
+  let points = 0;
+
+  const passedSubjects = new Map();
+
+  myStudentSemesters().forEach(semester => {
+    const stats = semesterStats(semester);
+
+    units += stats.units;
+    points += stats.gpa * stats.units;
+
+    stats.rows.forEach(row => {
+      if (
+        row.isComplete &&
+        row.gradePoint != null &&
+        Number(row.gradePoint) <= 3.00
+      ) {
+        passedSubjects.set(row.id, Number(row.units));
+      }
+    });
+  });
+
+  const earned = [...passedSubjects.values()]
+    .reduce((sum, units) => sum + units, 0);
+
+  return {
+    units,
+    earned,
+    gpa: units ? points / units : 0
+  };
 }
 
 function currentSemester() {
@@ -1895,7 +1922,17 @@ function appointmentCard(appointment) {
   ? (appointment.teacherName || 'Assigned faculty')
   : (appointment.studentName || 'Student');
   const status = pill(appointment.status);
-  const teacherNotes = isTeacher() && appointment.status === 'confirmed' ? `<form class="consultation-form" data-form="consultation" data-id="${appointment.id}"><label>Consultation notes<textarea name="notes" rows="2" placeholder="Record the key points discussed"></textarea></label><label>Recommended follow-up<textarea name="recommendation" rows="2" placeholder="Suggested academic support or next steps"></textarea></label><button class="btn btn-small" type="submit">Save notes and complete consultation</button></form>` : '';
+  const consultationStart = new Date(
+  `${appointment.date}T${appointment.time}:00+08:00`
+).getTime();
+
+const consultationEnd =
+  consultationStart + (30 * 60 * 1000);
+
+const consultationHasEnded =
+  Date.now() >= consultationEnd;
+
+  const teacherNotes = isTeacher() && appointment.status === 'confirmed' && consultationHasEnded ? `<form class="consultation-form" data-form="consultation" data-id="${appointment.id}"><label>Consultation notes<textarea name="notes" rows="2" placeholder="Record the key points discussed"></textarea></label><label>Recommended follow-up<textarea name="recommendation" rows="2" placeholder="Suggested academic support or next steps"></textarea></label><button class="btn btn-small" type="submit">Save notes and complete consultation</button></form>` : '';
   const savedNotes = appointment.status === 'completed' && (appointment.notes || appointment.recommendation) ? `<div class="consultation-summary"><b>Consultation record</b><p>${esc(appointment.notes || 'No consultation notes were recorded.')}</p>${appointment.recommendation ? `<small>Recommended follow-up: ${esc(appointment.recommendation)}</small>` : ''}</div>` : '';
   const proposal = appointment.proposedSchedule?.status === 'pending' ? `<div class="reschedule-proposal"><b>Proposed schedule change</b><p>${fmtDate(appointment.proposedSchedule.date)} · ${esc(appointment.proposedSchedule.time)}</p><p>${esc(appointment.proposedSchedule.reason || '')}</p>
 <small>The original appointment remains scheduled for ${fmtDate(appointment.date)} at ${esc(appointment.time)} until this proposal is accepted.</small></div>` : '';
@@ -1982,22 +2019,7 @@ const gradedSubjects = subjectResults.filter(
 );
 
 // Calculate units earned from subjects with passing grades.
-const earnedUnits = enrollments.reduce((total, enrollment) => {
-  const result = subjectResults.find(
-    item => item.enrollmentId === enrollment.id
-  );
-  const gradePoint = result?.grade?.gradePoint;
-  if (
-    result?.isComplete &&
-    gradePoint != null &&
-    Number(gradePoint) <= 3.00
-  ) {
-    return total + Number(
-      enrollment.classes.subjects.units || 0
-    );
-  }
-  return total;
-}, 0);
+const earnedUnits = cumulativeStats().earned;
 
 // Count subjects requiring academic attention.
 const attentionCount = subjectResults.filter(

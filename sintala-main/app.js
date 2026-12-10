@@ -747,7 +747,9 @@ console.log(
   'Appointments retrieved from Supabase:',
   serverAppointments
 );
-    render();
+    if (params.page !== 'Gradebook') {
+      render();
+    }
   } catch (error) {
     console.error(
       'Appointments loading error:',
@@ -779,7 +781,9 @@ async function loadServerFacultyAvailability() {
       'Faculty availability retrieved from Supabase:',
       records
     );
-    render();
+    if (params.page !== 'Gradebook') {
+      render();
+    }   
   } catch (error) {
     console.error(
       'Faculty availability loading error:',
@@ -843,7 +847,9 @@ async function loadServerFacultyInterventions() {
       'Faculty support plans retrieved:',
       serverFacultyInterventions
     );
-    render();
+    if (params.page !== 'Gradebook') {
+      render();
+    }
   } catch (error) {
     console.error('Support plan loading error:', error);
     toast(
@@ -1307,23 +1313,37 @@ async function respondToServerAppointment(id, decision) {
 }
 
 function updateAppointmentSubjects() {
-  if (status === 'confirmed' || status === 'approved') {return respondToServerAppointment(id, 'approve');}
-  if (status === 'declined') {return respondToServerAppointment(id, 'decline');}
-  if (role !== 'teacher') return;
-  const studentSelect = document.querySelector('#appointmentForm select[name="otherId"]');
-  const subjectSelect = document.querySelector('#appointmentForm select[name="course"]');
+  const form = document.getElementById('appointmentForm');
 
-  if (!studentSelect || !subjectSelect) return;
-  subjectSelect.innerHTML = classesForStudent(studentSelect.value)
-      .map(c => {
-        const code =
-          c.subjects?.subject_code ||
-          c.subject_code ||
-          c.code;
+  if (!form) return;
 
-    return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`;
-    }).join('');
+  const personSelect = form.elements.namedItem('otherId');
+  const subjectSelect = form.elements.namedItem('course');
+
+  if (!personSelect || !subjectSelect) return;
+
+  const classes = isStudent()
+    ? studentAppointmentClasses()
+        .filter(e => e.classes.teacher_id === personSelect.value)
+        .map(e => e.classes)
+    : classesForStudent(personSelect.value);
+
+  subjectSelect.innerHTML = classes.map(c => {
+    const code = c.subjects?.subject_code || c.code || '';
+    const name = c.subjects?.subject_name || c.title || '';
+
+    return `<option value="${esc(c.id)}">
+      ${esc(code)} · ${esc(name)}
+    </option>`;
+  }).join('');
+
+  if (classes.length === 0) {
+    subjectSelect.innerHTML =
+      '<option value="">No available subjects</option>';
   }
+
+  subjectSelect.selectedIndex = 0;
+}
 
 document.addEventListener('change', event => {
   if (event.target.matches(
@@ -1479,9 +1499,36 @@ if (savedGrade?.id && classId) {
     serverClassGrades = classGrades;
   }
 }
-// Recalculate and refresh the interface.
-render();
-toast('Grade saved successfully.', 'success');
+// Update only the affected student's grade summary.
+if (
+  params.page === 'Gradebook' &&
+  params.classId === classId &&
+  input.isConnected
+) {
+  const row = input.closest('tr');
+
+  const updatedRow = serverClassRows(classId).find(
+    r => r.student.enrollmentId === enrollmentId
+  );
+
+  if (row && updatedRow) {
+    const cells = row.cells;
+    const count = cells.length;
+
+    cells[count - 3].textContent =
+      updatedRow.percent == null
+        ? '—'
+        : updatedRow.percent.toFixed(1) + '%';
+
+    cells[count - 2].textContent =
+      updatedRow.grade?.gradePoint.toFixed(2) ?? '—';
+
+    cells[count - 1].innerHTML =
+      pill(updatedRow.standing);
+  }
+}
+
+input.classList.remove('missing-cell');
   } catch (error) {
     console.error('Grade saving error:', error);
     toast(error.message || 'Unable to save grade.', 'error');
@@ -2499,7 +2546,7 @@ function renderEvaluation() {
   const subjects = currentStats.rows.map(row => {
     const status = subjectStatus(row);
     const parts = row.parts.map(part => `<tr><td>${esc(part[0])}</td><td>${part[1]}%</td><td>${part[2] === null ? '—' : `${Number(part[2]).toFixed(1)}%`}</td><td>${part[2] === null ? '—' : `${(Number(part[1]) * Number(part[2]) / 100).toFixed(2)}%`}</td></tr>`).join('');
-    const consultationAction = ['risk', 'failed'].includes(status) ? `<div class="inline-advice"><span>${status === 'failed' ? 'This subject is below the passing threshold.' : 'This subject is at the lowest passing grade.'} An advising consultation can help you plan your next steps.</span><button class="btn btn-small" data-action="navigate" data-page="Appointments">Request appointment</button></div>` : '';
+    const consultationAction = ['risk', 'failed'].includes(status) ? `<div class="inline-advice"><span>${status === 'failed' ? 'This subject is below the passing threshold.' : 'This subject is at the lowest passing grade.'} An advising consultation can help you plan your next steps.</span><button type="button"class="btn btn-small"data-action="request-subject-appointment"data-id="${esc(row.classId)}">Request appointment</button></div>` : '';
     return `<details class="subject-card" ${row.gradePoint >= 3 ? 'open' : ''}><summary><div class="subject-name"><b>${esc(row.code)}</b><span>${esc(row.title)}</span></div><div class="subject-result"><span><small>Units</small>${row.units}</span><span><small>Grade point</small>${row.gradePoint === undefined ? '—' : row.gradePoint.toFixed(2)}</span><span><small>Percentage</small>${row.roundedPercent ?? '—'}%</span></div>${pill(status)}<i class="disclosure" aria-hidden="true">${ic('chevron-down')}</i></summary><div class="subject-detail"><div><h3>Assessment breakdown</h3><div class="table-wrap"><table class="data-table compact-table"><thead><tr><th>Component</th><th>Weight</th><th>Score</th><th>Weighted</th></tr></thead><tbody>${parts}</tbody></table></div><p class="fine-print">Weighted scores are calculated from the assessment weights shown above.</p></div><div><h3>Subject information</h3><dl class="detail-list"><div><dt>Instructor</dt><dd>${esc(row.instructor || 'Not recorded')}</dd></div><div><dt>Schedule</dt><dd>${esc(row.sched || 'Not recorded')}</dd></div><div><dt>Room</dt><dd>${esc(row.room || 'Not recorded')}</dd></div><div><dt>Attendance</dt><dd>${row.abs ?? '—'} absence${row.abs === 1 ? '' : 's'} recorded</dd></div><div><dt>Remarks</dt><dd>${esc(row.remarks || 'No additional remarks.')}</dd></div></dl>${consultationAction}</div></div></details>`;
   }).join('');
   const history = semesters.slice().reverse().map(s => {
@@ -3449,6 +3496,10 @@ function renderAppointments() {
 return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`;
           }).join('')
       : eligibleClasses
+    .filter(e =>
+      e.classes.teacher_id ===
+      eligibleClasses[0]?.classes?.teacher_id
+    )
     .map(e => {
       const c = e.classes;
       const subject = c.subjects;
@@ -4857,7 +4908,40 @@ else if (action === 'class-students') {
   else if (action === 'back-students') { params.selectedStudentId = null; render(); }
   else if (action === 'appointment-status') updateAppointmentStatus(button.dataset.id, button.dataset.status);
   else if (action === 'reschedule-response') respondToReschedule(button.dataset.id, button.dataset.response);
-else if (action === 'new-appointment-for') {
+
+  else if (action === 'request-subject-appointment') {
+  const enrollment = studentAppointmentClasses().find(
+    e => e.classes.id === button.dataset.id
+  );
+
+  if (!enrollment) {
+    toast(
+      'Appointments are only available for currently enrolled subjects with assigned faculty.',
+      'error'
+    );
+    return;
+  }
+
+  setPage('Appointments');
+
+  const facultySelect = document.querySelector(
+    '#appointmentForm select[name="otherId"]'
+  );
+
+  const subjectSelect = document.querySelector(
+    '#appointmentForm select[name="course"]'
+  );
+
+  if (facultySelect && subjectSelect) {
+    facultySelect.value = enrollment.classes.teacher_id;
+
+    updateAppointmentSubjects();
+
+    subjectSelect.value = enrollment.classes.id;
+  }
+}
+
+  else if (action === 'new-appointment-for') {
   setPage('Appointments');
 
   const select = document.querySelector(
@@ -4921,6 +5005,23 @@ document.addEventListener('change', async event => {
 
 document.addEventListener('input', event => {
   const target = event.target;
+  if (target.matches('.grade-cell')) {
+  const score = target.value;
+
+  target.classList.toggle(
+    'missing-cell',
+    score === ''
+  );
+
+  target.classList.toggle(
+    'low-cell',
+    score !== '' &&
+    Number(score) < Number(model.thresholds.failingPercent ?? 75)
+  );
+
+  return;
+}
+
   if (target.id === 'globalSearch') {
     params.search = target.value;
     const page = params.page;

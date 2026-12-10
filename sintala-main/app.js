@@ -81,32 +81,238 @@
   
   const toMinutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
   
-  function appointmentTimeOptions(selectedTime = '') {
+  function appointmentTimeOptions(
+  records = [],
+  date = '',
+  selectedTime = ''
+) {
+  if (!date) {
+    return '<option value="">Select a date first</option>';
+  }
+
+  const day = new Date(`${date}T00:00:00`).getDay();
+
+  const availability = records.filter(
+    record => Number(record.day_of_week) === day
+  );
+
+  const slots = new Set();
+
+  availability.forEach(record => {
+    const start = toMinutes(record.start_time);
+    const end = toMinutes(record.end_time);
+
+    for (
+      let minutes = Math.ceil(start / 30) * 30;
+      minutes + 30 <= end;
+      minutes += 30
+    ) {
+      const hour = Math.floor(minutes / 60);
+      const minute = minutes % 60;
+
+      const value =
+        String(hour).padStart(2, '0') + ':' +
+        String(minute).padStart(2, '0');
+
+      const scheduledTime = new Date(
+        `${date}T${value}:00+08:00`
+      ).getTime();
+
+      if (scheduledTime > Date.now()) {
+        slots.add(value);
+      }
+    }
+  });
+
+  if (!slots.size) {
+    return '<option value="">No available consultation times</option>';
+  }
+
   let options = '<option value="">Select time</option>';
 
-  for (let minutes = 0; minutes < 1440; minutes += 30) {
-    const hour = Math.floor(minutes / 60);
-    const minute = minutes % 60;
-
-    const value =
-      String(hour).padStart(2, '0') + ':' +
-      String(minute).padStart(2, '0');
+  [...slots].sort().forEach(value => {
+    const hour = Number(value.slice(0, 2));
+    const minute = value.slice(3, 5);
 
     const period = hour < 12 ? 'AM' : 'PM';
     const displayHour = hour % 12 || 12;
 
-    const label =
-      displayHour + ':' +
-      String(minute).padStart(2, '0') +
-      ' ' + period;
-
     options += `<option value="${value}"
       ${value === selectedTime ? 'selected' : ''}>
-      ${label}
+      ${displayHour}:${minute} ${period}
     </option>`;
-  }
+  });
 
   return options;
+}
+
+function displayFacultyConsultationHours(records = []) {
+  const hours = document.getElementById(
+    'facultyConsultationHours'
+  );
+
+  const status = document.getElementById(
+    'facultyAvailabilityStatus'
+  );
+
+  if (!hours) return;
+
+  const days = [
+    'Sunday', 'Monday', 'Tuesday',
+    'Wednesday', 'Thursday', 'Friday',
+    'Saturday'
+  ];
+
+  if (!records.length) {
+    hours.textContent =
+      'No consultation availability configured.';
+
+    if (status) {
+      status.textContent = 'Unavailable';
+      status.className = 'pill';
+    }
+
+    return;
+  }
+
+  const grouped = new Map();
+
+  records.forEach(record => {
+    const start = record.start_time.slice(0, 5);
+    const end = record.end_time.slice(0, 5);
+    const range = `${start}–${end}`;
+
+    if (!grouped.has(range)) {
+      grouped.set(range, []);
+    }
+
+    grouped.get(range).push(
+      days[Number(record.day_of_week)]
+    );
+  });
+
+  hours.textContent = [...grouped.entries()]
+    .map(([range, availableDays]) =>
+      `${availableDays.join(', ')} · ${range}`
+    )
+    .join(' | ') + ' · 30-minute consultation slots';
+
+  if (status) {
+    status.textContent = 'Available for requests';
+    status.className = 'pill success';
+  }
+}
+
+let appointmentAvailabilityRequest = 0;
+
+async function updateAppointmentTimes() {
+  const requestId = ++appointmentAvailabilityRequest;
+
+  const form = document.getElementById('appointmentForm');
+
+  if (!form) return;
+
+  const facultySelect = form.querySelector(
+    'select[name="otherId"]'
+  );
+
+  const dateInput = form.querySelector(
+    'input[name="date"]'
+  );
+
+  const timeSelect = form.querySelector(
+    'select[name="time"]'
+  );
+
+  const hours = document.getElementById(
+    'facultyConsultationHours'
+  );
+
+  const status = document.getElementById(
+    'facultyAvailabilityStatus'
+  );
+
+  if (!dateInput || !timeSelect) return;
+
+  const teacherId = isTeacher()
+    ? serverAccount.id
+    : facultySelect?.value;
+
+  const date = dateInput.value;
+
+  timeSelect.disabled = true;
+
+  if (!teacherId) {
+    displayFacultyConsultationHours([]);
+
+    timeSelect.innerHTML =
+      '<option value="">Select faculty first</option>';
+
+    return;
+  }
+
+  if (hours) {
+    hours.textContent =
+      'Loading consultation availability...';
+  }
+
+  if (status) {
+    status.textContent = 'Checking availability';
+    status.className = 'pill';
+  }
+
+  timeSelect.innerHTML =
+    '<option value="">Loading available times...</option>';
+
+  try {
+    const records = await requestFacultyAvailability({
+      action: 'get-faculty-availability',
+      teacher_id: teacherId
+    });
+
+    if (
+      requestId !== appointmentAvailabilityRequest ||
+      !form.isConnected
+    ) {
+      return;
+    }
+
+    // Update the consultation hours display.
+    displayFacultyConsultationHours(records);
+
+    // Generate time slots from the same availability.
+    timeSelect.innerHTML = appointmentTimeOptions(
+      records,
+      date
+    );
+
+    timeSelect.disabled = !Array.from(
+      timeSelect.options
+    ).some(option => option.value !== '');
+
+  } catch (error) {
+    if (
+      requestId !== appointmentAvailabilityRequest ||
+      !form.isConnected
+    ) {
+      return;
+    }
+
+    if (hours) {
+      hours.textContent =
+        'Unable to retrieve consultation availability.';
+    }
+
+    if (status) {
+      status.textContent = 'Unavailable';
+      status.className = 'pill';
+    }
+
+    timeSelect.innerHTML =
+      '<option value="">Unable to load availability</option>';
+
+    console.error('Availability loading error:', error);
+  }
 }
   
   function isFutureDateTime(date, time) {
@@ -1390,6 +1596,13 @@ document.addEventListener('change', event => {
     '#appointmentForm select[name="otherId"]'
   )) {
     updateAppointmentSubjects();
+    updateAppointmentTimes();
+  }
+
+  if (event.target.matches(
+    '#appointmentForm input[name="date"]'
+  )) {
+    updateAppointmentTimes();
   }
 });
 
@@ -3706,7 +3919,7 @@ function renderAppointments() {
   : allFacultyStudents().map(s =>
       `<option value="${s.id}">${esc(fullName(s))} · ${esc(s.studentNo)}</option>`
     ).join('');  const appointmentRows = appointments.map(appointmentCard).join('') || emptyState('No appointments recorded', 'Request or schedule a consultation to begin an advising record.');
-  return `${sectionHead('Advising appointments', 'Request, schedule, and review advising consultations. Requests, decisions, and consultation records are shared between students and faculty.')}<div class="office-hours-strip"><span class="office-hours-icon">${ic('clock')}</span><div><b>Faculty consultation hours</b><small>${esc(availabilityText())} · 30-minute consultation slots</small></div>${isTeacher() ? '<span class="fine-print">Update these hours under consultation availability.</span>' : '<span class="pill success">Available for requests</span>'}</div><div class="appointment-layout"><section class="panel appointment-create"><div class="panel-heading"><div><h2>${isStudent() ? 'Request an appointment' : 'Schedule a consultation'}</h2></div></div><form id="appointmentForm"><label>${isStudent() ? 'Faculty adviser' : 'Student'}<select name="otherId" required>${personOptions}</select></label>
+  return `${sectionHead('Advising appointments', 'Request, schedule, and review advising consultations. Requests, decisions, and consultation records are shared between students and faculty.')}<div class="office-hours-strip"><span class="office-hours-icon">${ic('clock')}</span><div><b>Faculty consultation hours</b><small id="facultyConsultationHours">Loading consultation availability...</small></div>${isTeacher() ? '<span class="fine-print">Update these hours under consultation availability.</span>' : '<span id="facultyAvailabilityStatus" class="pill">Checking availability</span>'}</div><div class="appointment-layout"><section class="panel appointment-create"><div class="panel-heading"><div><h2>${isStudent() ? 'Request an appointment' : 'Schedule a consultation'}</h2></div></div><form id="appointmentForm"><label>${isStudent() ? 'Faculty adviser' : 'Student'}<select name="otherId" required>${personOptions}</select></label>
 <label>Subject
   <select name="course" required>
     ${isTeacher()
@@ -3738,7 +3951,9 @@ return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`
     }
   </select>
 </label>
-<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<select name="time" required>${appointmentTimeOptions()}</select></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
+<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<select name="time" required disabled>
+  <option value="">Select a date first</option>
+</select></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
 }
 
 function renderAdvising() {
@@ -3814,6 +4029,9 @@ function render() {
   };
   const view = views[params.page] || views.Dashboard;
   app.innerHTML = view();
+  if (document.getElementById('appointmentForm')) {
+    updateAppointmentTimes();
+  }
   const globalSearch = document.getElementById('globalSearch');
   if (globalSearch && globalSearch.value !== params.search) globalSearch.value = params.search;
   const manager = document.getElementById('assessmentManager');

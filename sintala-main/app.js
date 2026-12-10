@@ -81,6 +81,34 @@
   
   const toMinutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
   
+  function appointmentTimeOptions(selectedTime = '') {
+  let options = '<option value="">Select time</option>';
+
+  for (let minutes = 0; minutes < 1440; minutes += 30) {
+    const hour = Math.floor(minutes / 60);
+    const minute = minutes % 60;
+
+    const value =
+      String(hour).padStart(2, '0') + ':' +
+      String(minute).padStart(2, '0');
+
+    const period = hour < 12 ? 'AM' : 'PM';
+    const displayHour = hour % 12 || 12;
+
+    const label =
+      displayHour + ':' +
+      String(minute).padStart(2, '0') +
+      ' ' + period;
+
+    options += `<option value="${value}"
+      ${value === selectedTime ? 'selected' : ''}>
+      ${label}
+    </option>`;
+  }
+
+  return options;
+}
+  
   function isFutureDateTime(date, time) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !TIME_PATTERN.test(time)) return false;
     const value = new Date(`${date}T${time}:00`);
@@ -98,6 +126,7 @@
 
   let serverStudentProfile = null;
   let serverAccount = null;
+  let serverNotifications = [];
 
   let serverStudentInterventions = [];
   let serverStudentEnrollments = [];
@@ -205,6 +234,13 @@
       // Display the application after account retrieval.
       render();
       document.getElementById('appShell').hidden = false;
+      // Load notifications from Supabase
+      await loadServerNotifications();
+      console.log(
+        'Notification loading finished. Total:',
+        serverNotifications.length,
+        serverNotifications
+      );
       console.log('Authenticated account retrieved:', serverAccount);
   
       // Load actual faculty data from Supabase.
@@ -747,9 +783,7 @@ console.log(
   'Appointments retrieved from Supabase:',
   serverAppointments
 );
-    if (params.page !== 'Gradebook') {
-      render();
-    }
+    render();
   } catch (error) {
     console.error(
       'Appointments loading error:',
@@ -781,9 +815,7 @@ async function loadServerFacultyAvailability() {
       'Faculty availability retrieved from Supabase:',
       records
     );
-    if (params.page !== 'Gradebook') {
-      render();
-    }   
+    render();
   } catch (error) {
     console.error(
       'Faculty availability loading error:',
@@ -847,9 +879,7 @@ async function loadServerFacultyInterventions() {
       'Faculty support plans retrieved:',
       serverFacultyInterventions
     );
-    if (params.page !== 'Gradebook') {
-      render();
-    }
+    render();
   } catch (error) {
     console.error('Support plan loading error:', error);
     toast(
@@ -1313,36 +1343,46 @@ async function respondToServerAppointment(id, decision) {
 }
 
 function updateAppointmentSubjects() {
-  const form = document.getElementById('appointmentForm');
+  const personSelect = document.querySelector(
+    '#appointmentForm select[name="otherId"]'
+  );
 
-  if (!form) return;
-
-  const personSelect = form.elements.namedItem('otherId');
-  const subjectSelect = form.elements.namedItem('course');
+  const subjectSelect = document.querySelector(
+    '#appointmentForm select[name="course"]'
+  );
 
   if (!personSelect || !subjectSelect) return;
 
-  const classes = isStudent()
-    ? studentAppointmentClasses()
-        .filter(e => e.classes.teacher_id === personSelect.value)
-        .map(e => e.classes)
-    : classesForStudent(personSelect.value);
+  if (isStudent()) {
+    subjectSelect.innerHTML = studentAppointmentClasses()
+      .filter(e => e.classes.teacher_id === personSelect.value)
+      .map(e => {
+        const c = e.classes;
 
-  subjectSelect.innerHTML = classes.map(c => {
-    const code = c.subjects?.subject_code || c.code || '';
-    const name = c.subjects?.subject_name || c.title || '';
+        return `<option value="${esc(c.id)}">
+          ${esc(c.subjects.subject_code)} ·
+          ${esc(c.subjects.subject_name)}
+        </option>`;
+      }).join('');
 
-    return `<option value="${esc(c.id)}">
-      ${esc(code)} · ${esc(name)}
-    </option>`;
-  }).join('');
+  } else if (isTeacher()) {
+    subjectSelect.innerHTML = classesForStudent(personSelect.value)
+      .map(c => {
+        const code =
+          c.subjects?.subject_code ||
+          c.subject_code ||
+          c.code;
 
-  if (classes.length === 0) {
+        return `<option value="${esc(c.id)}">
+          ${esc(code)} · ${esc(c.section)}
+        </option>`;
+      }).join('');
+  }
+
+  if (!subjectSelect.options.length) {
     subjectSelect.innerHTML =
       '<option value="">No available subjects</option>';
   }
-
-  subjectSelect.selectedIndex = 0;
 }
 
 document.addEventListener('change', event => {
@@ -1405,6 +1445,157 @@ async function getCurriculumCsrfToken() {
   }
   curriculumCsrfToken = result.data.csrf_token;
   return curriculumCsrfToken;
+}
+
+
+async function loadServerNotifications() {
+  if (!serverAccount?.id) return;
+
+  try {
+    const csrfToken = await getCurriculumCsrfToken();
+
+    const response = await fetch(
+      '../backend/public/curriculum.php',
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken
+        },
+        body: JSON.stringify({
+          action: 'get-notifications'
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.message || 'Unable to load notifications.'
+      );
+    }
+
+    serverNotifications = (result.data || []).map(item => ({
+      id: item.id,
+      title: item.title,
+      message: item.message,
+      read: item.is_read,
+      createdAt: item.created_at,
+      category: item.category || 'general'  ,
+      level: 'info',
+      related: ''
+    }));
+
+    render();
+
+    console.log(
+      'Server notifications loaded:',
+      serverNotifications
+    );
+
+  } catch (error) {
+    console.error('Notification loading error:', error);
+    toast(error.message || 'Unable to load notifications.', 'error');
+  }
+}
+
+async function markNotificationAsRead(notificationId) {
+  if (!serverAccount?.id) {
+    const notification = myNotifications().find(
+      n => n.id === notificationId
+    );
+
+    if (notification) {
+      notification.read = true;
+      persist();
+      render();
+    }
+
+    return;
+  }
+
+  try {
+    const csrfToken = await getCurriculumCsrfToken();
+
+    const response = await fetch(
+      '../backend/public/curriculum.php',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken
+        },
+        body: JSON.stringify({
+          action: 'mark-notification-read',
+          notification_id: notificationId
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.message || 'Failed to mark notification as read.'
+      );
+    }
+
+    await loadServerNotifications();
+
+  } catch (error) {
+    console.error('Mark notification error:', error);
+    toast(error.message, 'error');
+  }
+}
+
+async function markAllNotificationsAsRead() {
+  if (!serverAccount?.id) {
+    myNotifications().forEach(n => {
+      n.read = true;
+    });
+
+    persist('All notifications marked as read');
+    render();
+    return;
+  }
+
+  try {
+    const csrfToken = await getCurriculumCsrfToken();
+
+    const response = await fetch(
+      '../backend/public/curriculum.php',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken
+        },
+        body: JSON.stringify({
+          action: 'mark-all-notifications-read'
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.message || 'Failed to mark all notifications as read.'
+      );
+    }
+
+    await loadServerNotifications();
+
+    toast('All notifications marked as read');
+
+  } catch (error) {
+    console.error('Mark all notifications error:', error);
+    toast(error.message, 'error');
+  }
 }
 
 async function saveServerClassGrade(input) {
@@ -1499,36 +1690,9 @@ if (savedGrade?.id && classId) {
     serverClassGrades = classGrades;
   }
 }
-// Update only the affected student's grade summary.
-if (
-  params.page === 'Gradebook' &&
-  params.classId === classId &&
-  input.isConnected
-) {
-  const row = input.closest('tr');
-
-  const updatedRow = serverClassRows(classId).find(
-    r => r.student.enrollmentId === enrollmentId
-  );
-
-  if (row && updatedRow) {
-    const cells = row.cells;
-    const count = cells.length;
-
-    cells[count - 3].textContent =
-      updatedRow.percent == null
-        ? '—'
-        : updatedRow.percent.toFixed(1) + '%';
-
-    cells[count - 2].textContent =
-      updatedRow.grade?.gradePoint.toFixed(2) ?? '—';
-
-    cells[count - 1].innerHTML =
-      pill(updatedRow.standing);
-  }
-}
-
-input.classList.remove('missing-cell');
+// Recalculate and refresh the interface.
+render();
+toast('Grade saved successfully.', 'success');
   } catch (error) {
     console.error('Grade saving error:', error);
     toast(error.message || 'Unable to save grade.', 'error');
@@ -1552,8 +1716,34 @@ function toast(message, kind) {toastEl.textContent = message;toastEl.className =
 function persist(successMessage) { const ok = store.save(); if (successMessage) toast(successMessage, ok ? 'success' : 'warning'); return ok; }
 function addActivity(text) { model.activity.unshift({ id: makeId('ACT'), text, createdAt: new Date().toISOString() }); model.activity = model.activity.slice(0, 60); }
 function makeId(prefix) { return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`; }
-function addNotification(recipientId, title, message, category, level, related) {model.notifications.unshift({ id: makeId('NT'), recipientId, title, message, category, level: level || 'info', related: related || '', createdAt: new Date().toISOString(), read: false });model.notifications = model.notifications.slice(0, 120);}
-function myNotifications() { return model.notifications.filter(n => n.recipientId === userId); }
+
+function addNotification(recipientId, title, message, category, level, related) {
+  model.notifications.unshift({
+    id: makeId('NT'),
+    recipientId,
+    title,
+    message,
+    category,
+    level: level || 'info',
+    related: related || '',
+    createdAt: new Date().toISOString(),
+    read: false
+  });
+
+  model.notifications = model.notifications.slice(0, 120);
+}
+
+function myNotifications() {
+  if (serverAccount?.id) {
+    return serverNotifications;
+  }
+
+  return model.notifications.filter(
+    n => n.recipientId === userId
+  );
+}
+
+
 function unreadCount() { return myNotifications().filter(n => !n.read).length; }
 
 function myAppointments() {
@@ -1800,20 +1990,39 @@ function cumulativeStats() {
 
     units += stats.units;
     points += stats.gpa * stats.units;
+  });
 
-    stats.rows.forEach(row => {
-      if (
-        row.isComplete &&
-        row.gradePoint != null &&
-        Number(row.gradePoint) <= 3.00
-      ) {
-        passedSubjects.set(row.id, Number(row.units));
-      }
-    });
+  serverStudentEnrollments.forEach(enrollment => {
+    if (!['enrolled', 'completed'].includes(enrollment.status)) {
+      return;
+    }
+
+    const subject = enrollment.classes?.subjects;
+
+    if (!subject?.id) return;
+
+    const result = serverStudentSubjectResult(
+      enrollment.id,
+      enrollment.class_id
+    );
+
+    const gradePoint = result.grade?.gradePoint;
+
+    if (
+      result.isComplete &&
+      gradePoint != null &&
+      Number.isFinite(Number(gradePoint)) &&
+      Number(gradePoint) <= 3.00
+    ) {
+      passedSubjects.set(
+        subject.id,
+        Number(subject.units || 0)
+      );
+    }
   });
 
   const earned = [...passedSubjects.values()]
-    .reduce((sum, units) => sum + units, 0);
+    .reduce((sum, value) => sum + value, 0);
 
   return {
     units,
@@ -1922,16 +2131,9 @@ function appointmentCard(appointment) {
   ? (appointment.teacherName || 'Assigned faculty')
   : (appointment.studentName || 'Student');
   const status = pill(appointment.status);
-  const consultationStart = new Date(
-  `${appointment.date}T${appointment.time}:00+08:00`
-).getTime();
-
-const consultationEnd =
-  consultationStart + (30 * 60 * 1000);
-
-const consultationHasEnded =
-  Date.now() >= consultationEnd;
-
+  const consultationStart = new Date(`${appointment.date}T${appointment.time}:00+08:00`).getTime();
+  const consultationEnd = consultationStart + (30 * 60 * 1000);
+  const consultationHasEnded = Date.now() >= consultationEnd;
   const teacherNotes = isTeacher() && appointment.status === 'confirmed' && consultationHasEnded ? `<form class="consultation-form" data-form="consultation" data-id="${appointment.id}"><label>Consultation notes<textarea name="notes" rows="2" placeholder="Record the key points discussed"></textarea></label><label>Recommended follow-up<textarea name="recommendation" rows="2" placeholder="Suggested academic support or next steps"></textarea></label><button class="btn btn-small" type="submit">Save notes and complete consultation</button></form>` : '';
   const savedNotes = appointment.status === 'completed' && (appointment.notes || appointment.recommendation) ? `<div class="consultation-summary"><b>Consultation record</b><p>${esc(appointment.notes || 'No consultation notes were recorded.')}</p>${appointment.recommendation ? `<small>Recommended follow-up: ${esc(appointment.recommendation)}</small>` : ''}</div>` : '';
   const proposal = appointment.proposedSchedule?.status === 'pending' ? `<div class="reschedule-proposal"><b>Proposed schedule change</b><p>${fmtDate(appointment.proposedSchedule.date)} · ${esc(appointment.proposedSchedule.time)}</p><p>${esc(appointment.proposedSchedule.reason || '')}</p>
@@ -1942,7 +2144,7 @@ const canPropose =
   isFutureDateTime(appointment.date, appointment.time);
     const actions = appointmentStatusActions(appointment);
   const dateValue = new Date(`${appointment.date}T00:00:00`);
-  return `<article class="appointment-row"><div class="date-block"><strong>${dateValue.getDate()}</strong><span>${dateValue.toLocaleDateString('en-PH', { month: 'short' })}</span></div><div class="appointment-main"><div class="row-between"><div><strong>Consultation with ${esc(otherName)}</strong><span class="table-sub">${fmtDate(appointment.date)} · ${esc(appointment.time)} · ${esc(appointment.course)} · ${appointment.mode === 'Online' ? 'Online' : esc(appointment.location || 'On campus')}</span></div><div class="appointment-status">${status}${actions.menu}</div></div><p class="appointment-reason">${esc(appointment.reason)}</p>${proposal}${savedNotes}${teacherNotes}${canPropose ? `<details class="reschedule-box"><summary>Propose a new schedule</summary><form class="reschedule-form" data-form="reschedule" data-id="${appointment.id}"><div class="form-grid"><label>New date<input type="date" name="date" min="${localDateString()}" value="${appointment.date}" required></label><label>New time<input type="time" name="time" min="${model.availability.start}" step="1800" value="${appointment.time}" required></label></div><label>
+  return `<article class="appointment-row"><div class="date-block"><strong>${dateValue.getDate()}</strong><span>${dateValue.toLocaleDateString('en-PH', { month: 'short' })}</span></div><div class="appointment-main"><div class="row-between"><div><strong>Consultation with ${esc(otherName)}</strong><span class="table-sub">${fmtDate(appointment.date)} · ${esc(appointment.time)} · ${esc(appointment.course)} · ${appointment.mode === 'Online' ? 'Online' : esc(appointment.location || 'On campus')}</span></div><div class="appointment-status">${status}${actions.menu}</div></div><p class="appointment-reason">${esc(appointment.reason)}</p>${proposal}${savedNotes}${teacherNotes}${canPropose ? `<details class="reschedule-box"><summary>Propose a new schedule</summary><form class="reschedule-form" data-form="reschedule" data-id="${appointment.id}"><div class="form-grid"><label>New date<input type="date" name="date" min="${localDateString()}" value="${appointment.date}" required></label><label>New time<select name="time" required>${appointmentTimeOptions(appointment.time)}</select></label></div><label>
   Reason for rescheduling
   <textarea
     name="reason"
@@ -2018,7 +2220,7 @@ const gradedSubjects = subjectResults.filter(
   result => result.isComplete && result.grade !== null
 );
 
-// Calculate units earned from subjects with passing grades.
+// Calculate cumulative units earned across all semesters.
 const earnedUnits = cumulativeStats().earned;
 
 // Count subjects requiring academic attention.
@@ -2568,7 +2770,7 @@ function renderEvaluation() {
   const subjects = currentStats.rows.map(row => {
     const status = subjectStatus(row);
     const parts = row.parts.map(part => `<tr><td>${esc(part[0])}</td><td>${part[1]}%</td><td>${part[2] === null ? '—' : `${Number(part[2]).toFixed(1)}%`}</td><td>${part[2] === null ? '—' : `${(Number(part[1]) * Number(part[2]) / 100).toFixed(2)}%`}</td></tr>`).join('');
-    const consultationAction = ['risk', 'failed'].includes(status) ? `<div class="inline-advice"><span>${status === 'failed' ? 'This subject is below the passing threshold.' : 'This subject is at the lowest passing grade.'} An advising consultation can help you plan your next steps.</span><button type="button"class="btn btn-small"data-action="request-subject-appointment"data-id="${esc(row.classId)}">Request appointment</button></div>` : '';
+    const consultationAction = ['risk', 'failed'].includes(status) ? `<div class="inline-advice"><span>${status === 'failed' ? 'This subject is below the passing threshold.' : 'This subject is at the lowest passing grade.'} An advising consultation can help you plan your next steps.</span><button class="btn btn-small" data-action="request-subject-appointment" data-id="${esc(row.classId)}">Request appointment</button></div>` : '';
     return `<details class="subject-card" ${row.gradePoint >= 3 ? 'open' : ''}><summary><div class="subject-name"><b>${esc(row.code)}</b><span>${esc(row.title)}</span></div><div class="subject-result"><span><small>Units</small>${row.units}</span><span><small>Grade point</small>${row.gradePoint === undefined ? '—' : row.gradePoint.toFixed(2)}</span><span><small>Percentage</small>${row.roundedPercent ?? '—'}%</span></div>${pill(status)}<i class="disclosure" aria-hidden="true">${ic('chevron-down')}</i></summary><div class="subject-detail"><div><h3>Assessment breakdown</h3><div class="table-wrap"><table class="data-table compact-table"><thead><tr><th>Component</th><th>Weight</th><th>Score</th><th>Weighted</th></tr></thead><tbody>${parts}</tbody></table></div><p class="fine-print">Weighted scores are calculated from the assessment weights shown above.</p></div><div><h3>Subject information</h3><dl class="detail-list"><div><dt>Instructor</dt><dd>${esc(row.instructor || 'Not recorded')}</dd></div><div><dt>Schedule</dt><dd>${esc(row.sched || 'Not recorded')}</dd></div><div><dt>Room</dt><dd>${esc(row.room || 'Not recorded')}</dd></div><div><dt>Attendance</dt><dd>${row.abs ?? '—'} absence${row.abs === 1 ? '' : 's'} recorded</dd></div><div><dt>Remarks</dt><dd>${esc(row.remarks || 'No additional remarks.')}</dd></div></dl>${consultationAction}</div></div></details>`;
   }).join('');
   const history = semesters.slice().reverse().map(s => {
@@ -3518,7 +3720,7 @@ function renderAppointments() {
 return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`;
           }).join('')
       : eligibleClasses
-    .filter(e =>
+      .filter(e =>
       e.classes.teacher_id ===
       eligibleClasses[0]?.classes?.teacher_id
     )
@@ -3536,7 +3738,7 @@ return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`
     }
   </select>
 </label>
-<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<input name="time" type="time" min="${model.availability.start}" step="1800" required></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
+<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<select name="time" required>${appointmentTimeOptions()}</select></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
 }
 
 function renderAdvising() {
@@ -4888,8 +5090,13 @@ else if (action === 'open-evaluation') {
   setPage('Evaluation');
 }  else if (action === 'semester') { params.semesterId = button.dataset.id; render(); }
   else if (action === 'download-record') downloadStudentRecord();
-  else if (action === 'mark-read') { const notification = myNotifications().find(n => n.id === button.dataset.id); if (notification) { notification.read = true; persist(); render(); } }
-  else if (action === 'mark-all-read') { myNotifications().forEach(n => { n.read = true; }); persist('All notifications marked as read'); render(); }
+  else if (action === 'mark-read') {
+  markNotificationAsRead(button.dataset.id);
+}
+else if (action === 'mark-all-read') {
+  markAllNotificationsAsRead();
+}
+
   else if (action === 'alert-filter') { params.alertFilter = button.dataset.filter; render(); }
 else if (action === 'open-class') {
 
@@ -4930,7 +5137,6 @@ else if (action === 'class-students') {
   else if (action === 'back-students') { params.selectedStudentId = null; render(); }
   else if (action === 'appointment-status') updateAppointmentStatus(button.dataset.id, button.dataset.status);
   else if (action === 'reschedule-response') respondToReschedule(button.dataset.id, button.dataset.response);
-
   else if (action === 'request-subject-appointment') {
   const enrollment = studentAppointmentClasses().find(
     e => e.classes.id === button.dataset.id
@@ -4938,7 +5144,7 @@ else if (action === 'class-students') {
 
   if (!enrollment) {
     toast(
-      'Appointments are only available for currently enrolled subjects with assigned faculty.',
+      'Appointments are only available for currently enrolled subjects.',
       'error'
     );
     return;
@@ -4962,7 +5168,6 @@ else if (action === 'class-students') {
     subjectSelect.value = enrollment.classes.id;
   }
 }
-
   else if (action === 'new-appointment-for') {
   setPage('Appointments');
 
@@ -5027,23 +5232,6 @@ document.addEventListener('change', async event => {
 
 document.addEventListener('input', event => {
   const target = event.target;
-  if (target.matches('.grade-cell')) {
-  const score = target.value;
-
-  target.classList.toggle(
-    'missing-cell',
-    score === ''
-  );
-
-  target.classList.toggle(
-    'low-cell',
-    score !== '' &&
-    Number(score) < Number(model.thresholds.failingPercent ?? 75)
-  );
-
-  return;
-}
-
   if (target.id === 'globalSearch') {
     params.search = target.value;
     const page = params.page;

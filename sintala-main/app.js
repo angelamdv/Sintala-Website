@@ -315,6 +315,105 @@ async function updateAppointmentTimes() {
   }
 }
   
+  async function updateRescheduleTimes(form) {
+  if (!form) return;
+
+  const appointment = serverAppointments.find(
+    a => a.id === form.dataset.id
+  );
+
+  const dateInput = form.querySelector(
+    'input[name="date"]'
+  );
+
+  const timeSelect = form.querySelector(
+    'select[name="time"]'
+  );
+
+  if (!appointment || !dateInput || !timeSelect) return;
+
+  const date = dateInput.value;
+
+  timeSelect.disabled = true;
+
+  if (!date) {
+    timeSelect.innerHTML =
+      '<option value="">Select a date first</option>';
+    return;
+  }
+
+  timeSelect.innerHTML =
+    '<option value="">Loading available times...</option>';
+
+  try {
+    const records = await requestFacultyAvailability({
+      action: 'get-faculty-availability',
+      teacher_id: appointment.teacherId
+    });
+
+    if (
+      !form.isConnected ||
+      dateInput.value !== date
+    ) {
+      return;
+    }
+
+    timeSelect.innerHTML = appointmentTimeOptions(
+      records,
+      date
+    );
+
+    // Remove the original appointment time.
+    if (date === appointment.date) {
+      Array.from(timeSelect.options).forEach(option => {
+        if (option.value === appointment.time) {
+          option.remove();
+        }
+      });
+    }
+
+    timeSelect.disabled = !Array.from(
+      timeSelect.options
+    ).some(option => option.value !== '');
+
+    if (timeSelect.disabled) {
+      timeSelect.innerHTML =
+        '<option value="">No available consultation times</option>';
+    }
+
+  } catch (error) {
+    if (!form.isConnected || dateInput.value !== date) {
+      return;
+    }
+
+    timeSelect.innerHTML =
+      '<option value="">Unable to load availability</option>';
+
+    console.error('Reschedule availability error:', error);
+  }
+}
+
+  document.addEventListener('toggle', event => {
+  if (
+    event.target.matches('details.reschedule-box') &&
+    event.target.open
+  ) {
+    updateRescheduleTimes(
+      event.target.querySelector('.reschedule-form')
+    );
+  }
+}, true);
+
+document.addEventListener('change', event => {
+  if (event.target.matches(
+    '.reschedule-form input[name="date"]'
+  )) {
+    updateRescheduleTimes(
+      event.target.closest('.reschedule-form')
+    );
+  }
+});
+
   function isFutureDateTime(date, time) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !TIME_PATTERN.test(time)) return false;
     const value = new Date(`${date}T${time}:00`);
@@ -2357,7 +2456,7 @@ const canPropose =
   isFutureDateTime(appointment.date, appointment.time);
     const actions = appointmentStatusActions(appointment);
   const dateValue = new Date(`${appointment.date}T00:00:00`);
-  return `<article class="appointment-row"><div class="date-block"><strong>${dateValue.getDate()}</strong><span>${dateValue.toLocaleDateString('en-PH', { month: 'short' })}</span></div><div class="appointment-main"><div class="row-between"><div><strong>Consultation with ${esc(otherName)}</strong><span class="table-sub">${fmtDate(appointment.date)} · ${esc(appointment.time)} · ${esc(appointment.course)} · ${appointment.mode === 'Online' ? 'Online' : esc(appointment.location || 'On campus')}</span></div><div class="appointment-status">${status}${actions.menu}</div></div><p class="appointment-reason">${esc(appointment.reason)}</p>${proposal}${savedNotes}${teacherNotes}${canPropose ? `<details class="reschedule-box"><summary>Propose a new schedule</summary><form class="reschedule-form" data-form="reschedule" data-id="${appointment.id}"><div class="form-grid"><label>New date<input type="date" name="date" min="${localDateString()}" value="${appointment.date}" required></label><label>New time<select name="time" required>${appointmentTimeOptions(appointment.time)}</select></label></div><label>
+  return `<article class="appointment-row"><div class="date-block"><strong>${dateValue.getDate()}</strong><span>${dateValue.toLocaleDateString('en-PH', { month: 'short' })}</span></div><div class="appointment-main"><div class="row-between"><div><strong>Consultation with ${esc(otherName)}</strong><span class="table-sub">${fmtDate(appointment.date)} · ${esc(appointment.time)} · ${esc(appointment.course)} · ${appointment.mode === 'Online' ? 'Online' : esc(appointment.location || 'On campus')}</span></div><div class="appointment-status">${status}${actions.menu}</div></div><p class="appointment-reason">${esc(appointment.reason)}</p>${proposal}${savedNotes}${teacherNotes}${canPropose ? `<details class="reschedule-box"><summary>Propose a new schedule</summary><form class="reschedule-form" data-form="reschedule" data-id="${appointment.id}"><div class="form-grid"><label>New date<input type="date" name="date" min="${localDateString()}" value="${appointment.date}" required></label><label>New time<select name="time" required disabled><option value="">Loading available times...</option></select></label></div><label>
   Reason for rescheduling
   <textarea
     name="reason"
@@ -3951,9 +4050,7 @@ return `<option value="${esc(c.id)}">${esc(code)} · ${esc(c.section)}</option>`
     }
   </select>
 </label>
-<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<select name="time" required disabled>
-  <option value="">Select a date first</option>
-</select></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
+<div class="form-grid"><label>Date<input name="date" type="date" min="${localDateString()}" required></label><label>Time<select name="time" required disabled><option value="">Select a date first</option></select></label></div><label>Consultation method<select name="mode"><option>On campus</option><option>Online</option></select></label><label>Location or meeting details<input name="location" maxlength="100" placeholder="Room number or online meeting details"></label><label>Reason for consultation<textarea name="reason" rows="3" maxlength="500" required placeholder="Briefly describe the purpose of the consultation"></textarea></label><button class="btn btn-primary" type="submit">Send appointment request</button><p class="fine-print">The other participant will see this request and receive an in-app notification. This demonstration does not send email or text messages.</p></form></section><section class="panel appointments-panel"><div class="panel-heading"><div><h2>Appointment history</h2></div><span class="fine-print">${plural(appointments.length, 'record', 'records')}</span></div><div class="appointment-list">${appointmentRows}</div></section></div>${isTeacher() ? `<section class="panel availability-panel"><div class="panel-heading"><div><h2>Manage consultation availability</h2></div></div><form id="availabilityForm" class="availability-form"><div class="availability-days"><span>Available days</span>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day, index) => `<label><input type="checkbox" name="day" value="${index}" ${model.availability.days.includes(index) ? 'checked' : ''}>${day.slice(0, 3)}</label>`).join('')}</div><div class="form-grid availability-times"><label>Start time<input type="time" name="start" value="${model.availability.start}" required></label><label>End time<input type="time" name="end" value="${model.availability.end}" required></label></div><button class="btn" type="submit">Save consultation availability</button></form></section>` : ''}`;
 }
 
 function renderAdvising() {
